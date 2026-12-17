@@ -1,9 +1,23 @@
 import * as XLSX from "xlsx";
 import { AIRCRAFT_TYPES } from "./constants.js";
 import { uid, clean, toISO } from "./helpers.js";
+import { parseDuration } from "./pdfParse.js";
 
-const CHECKS = ["√", "✓", "x", "v", "j", "y", "yes", "true", "1", "•", "●", "*", "ü"];
-export const isTrue = (v) => v === true || v === 1 || CHECKS.includes(clean(v).toLowerCase());
+/* Check-mark columns only ever hold a mark, and the glyph varies by template
+   and font ("/", "√", "✓", Wingdings "ü", "x", "1" ...), so any content counts
+   as ticked except an explicit "no". */
+const NEGATIVE = ["0", "-", "–", "—", "no", "n", "false", "n/a", "na", "nil"];
+export const isTrue = (v) => {
+  if (v === true) return true;
+  if (v == null || v === false || v === 0) return false;
+  const t = clean(v).toLowerCase();
+  return !!t && !NEGATIVE.includes(t);
+};
+
+/* Dates are read as Excel serial numbers (not JS Dates) so the result does
+   not depend on the browser's time zone; SheetJS date objects can land a few
+   seconds before midnight and roll back a day. */
+const cellDate = (v) => (typeof v === "number" ? (v > 20000 && v < 80000 ? toISO(Math.round(v)) : "") : toISO(v));
 export const normType = (t) => { const c = clean(t).toUpperCase().replace(/\s/g, ""); const map = { B734: "B737-400", B738: "B737-800", B737: "B737-800", B763: "B767-300", B767: "B767-300" }; if (map[c]) return map[c]; const orig = clean(t); return AIRCRAFT_TYPES.includes(orig) ? orig : (orig || "Other"); };
 
 function detectColumns(head, sub) {
@@ -50,7 +64,7 @@ function parseSheet(rows) {
     if (/Position/i.test(t) && !meta.position) meta.position = nextVals[0];
     if (/License No/i.test(t) && !meta.license) meta.license = nextVals[0];
     if (/Experience Period/i.test(t)) {
-      const ds = []; for (let j = i + 1; j < r.length && ds.length < 2; j++) { const iso = toISO(r[j]); if (iso) ds.push(iso); }
+      const ds = []; for (let j = i + 1; j < r.length && ds.length < 2; j++) { const iso = cellDate(r[j]); if (iso) ds.push(iso); }
       if (ds[0]) meta.periodStart = ds[0]; if (ds[1]) meta.periodEnd = ds[1];
     }
   }));
@@ -58,16 +72,26 @@ function parseSheet(rows) {
   const records = [];
   for (let i = dataStart; i < rows.length; i++) {
     const r = rows[i]; if (!r) continue;
-    const date = toISO(at(r, col.date));
-    if (!date) continue;
+    const date = cellDate(at(r, col.date));
+    if (!date) {
+      // wrapped entry: the template continues TASK DETAILS (and sometimes the
+      // reference / hours) on the next row(s) with the date cell left blank
+      const prev = records[records.length - 1];
+      const more = clean(at(r, col.details));
+      if (prev && (more || clean(at(r, col.ref)))) {
+        if (more) prev.details = clean(prev.details + " " + more);
+        if (!prev.ref) prev.ref = clean(at(r, col.ref));
+        if (prev.duration === "") prev.duration = parseDuration(at(r, col.duration));
+        [["FOT", "FOT"], ["SGH", "SGH"], ["RI", "RI"], ["TS", "TS"], ["OPC", "OPC"], ["REP", "REP"], ["INSP", "INSP"]]
+          .forEach(([k]) => { if (isTrue(at(r, col[k]))) prev.tasks[k] = true; });
+        ["TRAINING", "PERFORM", "SUPERVISE", "CRS"].forEach(k => { if (isTrue(at(r, col[k]))) prev.activity[k] = true; });
+      }
+      continue;
+    }
     const details = clean(at(r, col.details));
     const acType = clean(at(r, col.acType));
     if (!details && !acType && !clean(at(r, col.acReg))) continue;
-    const durRaw = at(r, col.duration);
-    let duration = "";
-    if (durRaw instanceof Date) duration = durRaw.getHours() + durRaw.getMinutes() / 60;
-    else if (typeof durRaw === "number") duration = durRaw < 1 ? Math.round(durRaw * 24 * 100) / 100 : durRaw;
-    else { const ds = clean(durRaw); const hm = ds.match(/^(\d{1,2}):(\d{2})/); if (hm) duration = +hm[1] + +hm[2] / 60; else if (ds && !isNaN(Number(ds))) duration = Number(ds); }
+    const duration = parseDuration(at(r, col.duration));
     records.push({
       id: uid(), date, location: clean(at(r, col.loc)), acType: normType(acType),
       acReg: clean(at(r, col.acReg)), rating: clean(at(r, col.rating)) || "A1", privilege: clean(at(r, col.priv)) || "-",
@@ -81,7 +105,7 @@ function parseSheet(rows) {
 }
 
 export function parseLogbookXlsx(buf) {
-  const wb = XLSX.read(buf, { type: "array", cellDates: true });
+  const wb = XLSX.read(buf, { type: "array", cellDates: false });
   if (!wb.SheetNames.length) throw new Error("The workbook has no sheets.");
   let all = [], meta = {}, sheetsUsed = 0;
   for (const name of wb.SheetNames) {

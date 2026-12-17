@@ -3,6 +3,48 @@
    of lines: { y, items: [{ s, x }] } sorted top-to-bottom, items left-to-right. */
 import { uid, clean, toISO } from "./helpers.js";
 
+/* Turn pdf.js text items into visual lines. Coordinates are mapped through
+   the page viewport so pages saved with /Rotate (e.g. a landscape logbook
+   stored as a rotated portrait page) read left-to-right, top-to-bottom as
+   they look on screen. y grows upward (top line has the largest y). */
+export function groupLines(rawItems, viewport, Util) {
+  const useVp = !!(viewport && Util);
+  const items = rawItems
+    .map(i => {
+      const t = useVp ? Util.transform(viewport.transform, i.transform) : i.transform;
+      let x = t[4];
+      const y = useVp ? viewport.height - t[5] : t[5];
+      // vertical text (rotated check-column labels): glyphs sit beside the
+      // baseline, so use the visual centre of the label
+      if (Math.abs(t[0]) < Math.abs(t[1])) x -= Math.abs(t[1]) / 2;
+      return { s: i.str, x, y };
+    })
+    .filter(i => i.s.trim());
+  items.sort((a, b) => (b.y - a.y) || (a.x - b.x));
+  const lines = [];
+  for (const it of items) {
+    const ln = lines.find(l => Math.abs(l.y - it.y) < 3);
+    if (ln) ln.items.push(it); else lines.push({ y: it.y, items: [it] });
+  }
+  lines.forEach(l => l.items.sort((a, b) => a.x - b.x));
+  return lines;
+}
+
+/* "1.5", "2 HRS.", "30 MIN.", "1:30", Excel time fraction -> hours, or "" */
+export function parseDuration(v) {
+  if (v == null || v === "") return "";
+  if (v instanceof Date) return v.getHours() + v.getMinutes() / 60;
+  if (typeof v === "number") return v < 1 ? Math.round(v * 24 * 100) / 100 : v;
+  const s = clean(v).toUpperCase();
+  if (!s) return "";
+  let m = s.match(/^(\d{1,2}):(\d{2})/);
+  if (m) return +m[1] + +m[2] / 60;
+  m = s.match(/^(\d+(?:\.\d+)?)\s*(MIN|M\b|HR|H\b|HOUR)?/);
+  if (!m) return "";
+  const n = Number(m[1]);
+  return m[2] && m[2].startsWith("M") ? Math.round(n / 60 * 100) / 100 : n;
+}
+
 const lineText = (ln) => ln.items.map(i => i.s).join(" ").replace(/\s+/g, " ").trim();
 
 /* =========================================================================
@@ -148,10 +190,12 @@ export function parseLogbookPages(pages, normType) {
   for (const lines of pages) {
     for (const ln of lines) {
       const txt = lineText(ln);
-      const nm = txt.match(/Name\s*-\s*Surname:\s*(.*?)(?:Staff ID:|License|Authorization|$)/i);
+      const nm = txt.match(/Name\s*-\s*Surname\s*:?\s*(.*?)(?:Staff ID|License|Authorization|$)/i);
       if (nm && clean(nm[1]) && !meta.name) meta.name = clean(nm[1]);
-      const sid = txt.match(/Staff ID:\s*(\S+)/i);
-      if (sid && !meta.staffId) meta.staffId = clean(sid[1]);
+      const sid = txt.match(/Staff ID\s*[:.]?\s*(.+?)(?=\s+(?:License|Authorization)\b|$)/i);
+      if (sid && clean(sid[1]) && !meta.staffId) meta.staffId = clean(sid[1]);
+      const lic = txt.match(/License No\s*[:.]?\s*(.+?)(?=\s+Authorization\b|$)/i);
+      if (lic && clean(lic[1]) && !meta.license) meta.license = clean(lic[1]);
     }
 
     // anchor: the line carrying DATE + LOC; header labels straddle nearby
@@ -162,7 +206,7 @@ export function parseLogbookPages(pages, normType) {
     });
     if (!anchor) continue;
     const block = lines.filter(ln =>
-      Math.abs(ln.y - anchor.y) <= 18 && !ln.items.some(i => toISO(i.s) && /\d/.test(i.s)));
+      Math.abs(ln.y - anchor.y) <= 30 && !ln.items.some(i => toISO(i.s) && /\d/.test(i.s)));
     const headerYs = new Set(block.map(l => l.y));
 
     const main = {}, sub = {};
@@ -174,15 +218,15 @@ export function parseLogbookPages(pages, normType) {
         const set = (k) => { if (main[k] == null) main[k] = it.x; };
         if (t === "DATE") set("date");
         else if (t === "LOC" || t === "LOCATION") set("loc");
-        else if (t.startsWith("A/C")) set("acType");
-        else if (t.startsWith("REG")) set("reg");
-        else if (t === "RATING") set("rating");
+        else if (t.includes("REG")) set("reg");                       // "REG", "A/C REG. OR"
+        else if (t.startsWith("A/C")) set("acType");                  // "A/C TYPE", "A/C or"
+        else if (t === "RATING" || t === "(RATING)" || t === "MAINT.") set("rating");
         else if (t.startsWith("PRIV")) set("priv");
         else if (t === "ATA") set("ata");
         else if (t.includes("DETAILS")) set("details");
-        else if (t === "HRS" || t.includes("DURATION")) set("hrs");
-        else if (t.startsWith("MAINT") || t === "REFERENCE") set("ref");
-        else if (t === "REMARK") set("remark");
+        else if (t === "HRS" || t === "TIME" || t.includes("DURATION") || t === "(HOUR)") set("hrs");
+        else if (t.startsWith("MAINTENANCE") || t === "REFERENCE" || t === "REF") set("ref");
+        else if (t === "REMARK" || t === "REMAR") set("remark");     // "REMAR"+"K" when wrapped
       }
     }
     if (main.date == null || sub.FOT == null) continue;
@@ -200,7 +244,7 @@ export function parseLogbookPages(pages, normType) {
     };
     // header labels are centered while data is left-aligned, so the wide
     // free-text details column is matched by range instead of by centre
-    const detailsStart = main.ata != null ? main.ata + 12 : (main.details != null ? main.details - 70 : null);
+    const detailsStart = main.ata != null ? main.ata + 10 : (main.details != null ? main.details - 70 : null);
     const detailsEnd = main.hrs != null ? main.hrs - 25 : Infinity;
 
     const rows = [];
@@ -215,7 +259,11 @@ export function parseLogbookPages(pages, normType) {
       for (const it of ln.items) {
         const s = clean(it.s); if (!s) continue;
         let k;
-        if (main.details != null && detailsStart != null && it.x >= detailsStart && it.x < detailsEnd) k = "details";
+        // details text may start right next to the ATA number; a word (not a
+        // bare chapter number) past the ATA column is details too
+        const inDetails = main.details != null && detailsStart != null && it.x < detailsEnd &&
+          (it.x >= detailsStart || (main.ata != null && it.x > main.ata && /[A-Z]{3,}/i.test(s)));
+        if (inDetails) k = "details";
         else k = assign(it.x);
         put(k, s);
       }
@@ -227,10 +275,34 @@ export function parseLogbookPages(pages, normType) {
 
     const dated = rows.filter(r => r.date);
     const orphans = rows.filter(r => !r.date);
+    const SINGLE = ["ref", "hrs", "remark"];
+    // Top-aligned tables (paper logbook template: the date sits on the first
+    // text line of its row) put every wrapped line BELOW its dated line.
+    // Vertically centred tables (this app's own PDF export) can put them on
+    // both sides, so those fall back to geometric matching.
+    const topAligned = dated.length > 0 && dated.filter(d => d.cell.details).length / dated.length >= 0.8;
     for (const o of orphans) {
-      let best = null, bd = Infinity;
-      for (const d of dated) { const dist = Math.abs(d.y - o.y); if (dist < bd) { bd = dist; best = d; } }
-      if (!best || bd > 26) continue;
+      // candidates: nearest dated row above and below the orphan line
+      let above = null, below = null;
+      for (const d of dated) {
+        if (d.y > o.y && (!above || d.y < above.y)) above = d;
+        if (d.y < o.y && (!below || d.y > below.y)) below = d;
+      }
+      const da = above ? above.y - o.y : Infinity, db = below ? o.y - below.y : Infinity;
+      const owns = SINGLE.filter(k => o.cell[k]);
+      const lacks = (d) => d && owns.some(k => !d.cell[k]);
+      let best;
+      if (topAligned) {
+        if (above && da <= 60) best = above; else continue;
+      }
+      // a wrapped line carrying the reference / hours / remark belongs to
+      // the record that is still missing them; otherwise nearest row, and a
+      // tie goes to the row above (continuation lines follow the dated line)
+      else if (owns.length && lacks(above) && da <= 26) best = above;
+      else if (owns.length && lacks(below) && db <= 26) best = below;
+      else best = da <= db + 2 ? above : below;
+      const bd = best === above ? da : db;
+      if (!best || (!topAligned && bd > 26)) continue;
       for (const [k, v] of Object.entries(o.cell)) {
         if (k === "date" || k === "hrs" || k.startsWith("task:") || k.startsWith("act:")) {
           if (!best.cell[k]) best.cell[k] = v;
@@ -251,8 +323,7 @@ export function parseLogbookPages(pages, normType) {
       const details = clean(c.details || "");
       if (!details && !c.acType && !c.reg) continue;
       let duration = "";
-      const hs = clean(c.hrs || ""); const hm = hs.match(/^(\d{1,2}):(\d{2})/);
-      if (hm) duration = +hm[1] + +hm[2] / 60; else if (hs && !isNaN(Number(hs))) duration = Number(hs);
+      duration = parseDuration(c.hrs);
       records.push({
         id: uid(), date: d.date, location: clean(c.loc || ""), acType: normType(c.acType || ""),
         acReg: clean(c.reg || ""), rating: clean(c.rating || "") || "A1", privilege: clean(c.priv || "") || "-",
