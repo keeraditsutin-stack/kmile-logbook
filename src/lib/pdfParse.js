@@ -45,6 +45,7 @@ export function parseDuration(v) {
   return m[2] && m[2].startsWith("M") ? Math.round(n / 60 * 100) / 100 : n;
 }
 
+const ticked = (v) => /[^\s\-–—]/.test(v || "");
 const lineText = (ln) => ln.items.map(i => i.s).join(" ").replace(/\s+/g, " ").trim();
 
 /* =========================================================================
@@ -316,10 +317,11 @@ export function parseLogbookPages(pages, normType) {
     for (const d of dated) {
       const c = d.cell;
       // check columns only ever hold a mark; the glyph varies with font
-      // encoding (√ may extract as a quote), so any content counts
+      // encoding (√ may extract as a quote), so any content counts except a
+      // dash, which the current form prints for "not applicable"
       const tasks = {}, activity = {};
-      TASK_COLS.forEach(k => tasks[k] = !!clean(c["task:" + k] || ""));
-      ACT_COLS.forEach(k => activity[k] = !!clean(c["act:" + k] || ""));
+      TASK_COLS.forEach(k => tasks[k] = ticked(c["task:" + k]));
+      ACT_COLS.forEach(k => activity[k] = ticked(c["act:" + k]));
       const details = clean(c.details || "");
       if (!details && !c.acType && !c.reg) continue;
       let duration = "";
