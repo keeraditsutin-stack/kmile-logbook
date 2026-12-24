@@ -67,6 +67,14 @@ You are forced to set a new password at first sign-in. Then use
   an editable Position → TPM/GMM role mapping table.
 - **Logbook import** — Excel (standard K-Mile template) **and PDF** (the
   K-Mile logbook layout, e.g. a PDF exported from this app, √ marks included).
+- **Scanned PDFs (OCR)** — a PDF with no text layer (photocopier scan) is read
+  as an image: *AIRCRAFT MAINTENANCE EXPERIENCE LOGBOOK* scans on Logbook
+  record, *On the Job Training Log* scans on Training record. Table cells are
+  located from the ruled lines and √ marks are measured, not guessed. Every
+  column is read twice; doubtful cells, reference numbers out of date order
+  and unreadable pages are highlighted on an editable review screen before
+  import. OCR runs entirely in the browser; the engine is served from this site
+  (`vite.config.js` copies it from `node_modules` to `public/ocr`).
 - **Logbook PDF export** with signature, and the readiness dashboard from the
   original prototype (180 tasks / 100 days, spread, 20% alternative cap,
   30% similar-aircraft rule).
@@ -117,7 +125,10 @@ src/
     storage.js            localStorage store, password hashing, admin seed
     excelImport.js        .xlsx logbook template import
     pdfParse.js           pure PDF table parsers (unit-testable in Node)
-    pdfImport.js          pdf.js text extraction wrapper
+    pdfImport.js          pdf.js text extraction wrapper, scan detection
+    scanImport.js         renders scanned pages, runs Tesseract (on demand)
+    scanGrid.js           pure image analysis: deskew, table grid, check marks
+    scanParse.js          scanned form -> logbook / training records + warnings
     pdfExport.js          official-layout logbook PDF export + compliance report
     requirements.js       GMM/TPM requirement matrix data model + seed data
     requirementMatch.js   training description -> requirement alias matching
