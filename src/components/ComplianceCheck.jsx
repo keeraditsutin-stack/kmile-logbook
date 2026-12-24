@@ -180,7 +180,8 @@ export default function ComplianceCheck({ users, training, logbook, matrixVersio
       if (!/\.pdf$/i.test(file.name)) continue;
       try {
         const buf = await file.arrayBuffer();
-        const { records, meta } = await parseTrainingPdf(buf);
+        const { records, meta, scanned } = await parseTrainingPdf(buf);
+        if (scanned) throw new Error("this is a scan. Import and review it under Training record first, then check the registered staff member here.");
         const existingUser = users.find(u => (meta.staffId && u.staffId === meta.staffId) || (meta.email && u.email === meta.email) || (meta.name && u.name?.toLowerCase() === meta.name.toLowerCase()));
         next.push(buildItem(records, meta, existingUser));
       } catch (e) { setErr(`${file.name}: ${e.message || "could not read this PDF"}`); }

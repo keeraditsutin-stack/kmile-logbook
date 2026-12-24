@@ -4,9 +4,11 @@ import {
   CheckCircle2, Download, Edit3, KeyRound,
 } from "lucide-react";
 import { Field } from "./ui.jsx";
+import { TASK_TYPES, ACTIVITY_TYPES } from "../lib/constants.js";
 import { fmtDate, todayISO, addYears } from "../lib/helpers.js";
 import { parseLogbookXlsx } from "../lib/excelImport.js";
 import { parseTrainingPdf, parseLogbookPdf } from "../lib/pdfImport.js";
+import { stripReview } from "../lib/scanParse.js";
 import { exportLogbookPdf } from "../lib/pdfExport.js";
 import { hashPassword, newSalt, verifyPassword } from "../lib/storage.js";
 
@@ -14,7 +16,7 @@ import { hashPassword, newSalt, verifyPassword } from "../lib/storage.js";
 function Modal({ title, icon: Icon, onClose, children, wide }) {
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className={"modal" + (wide ? " modal-wide" : "")} onClick={e => e.stopPropagation()}>
+      <div className={"modal" + (wide ? " modal-wide" : "") + (wide === "scan" ? " modal-scan" : "")} onClick={e => e.stopPropagation()}>
         <div className="modal-head">
           <div className="modal-title">{Icon && <Icon size={18} />} {title}</div>
           <button className="icon-btn" onClick={onClose}><X size={18} /></button>
@@ -24,6 +26,52 @@ function Modal({ title, icon: Icon, onClose, children, wide }) {
     </div>
   );
 }
+
+/* Records read from a scan are shown in full and stay editable until imported. */
+function ScanReview({ data, onChange, fields }) {
+  const [only, setOnly] = useState(false);
+  const flagged = data.records.filter(r => r._warn.length).length;
+  const set = (id, k, v) => onChange({ ...data, records: data.records.map(r => r.id === id ? { ...r, [k]: v } : r) });
+  const shown = only ? data.records.filter(r => r._warn.length) : data.records;
+  return (
+    <>
+      <div className="scan-note"><AlertTriangle size={16} /><span>
+        <b>Read from a scanned image.</b> Compare every row with the paper form and correct it here before importing.
+        {flagged > 0 && <> {flagged} row{flagged !== 1 ? "s need" : " needs"} attention (highlighted).</>}
+        {data.unread.length > 0 && <b> Page{data.unread.length !== 1 ? "s" : ""} {data.unread.join(", ")} could not be read and {data.unread.length !== 1 ? "are" : "is"} not included.</b>}
+      </span></div>
+      {flagged > 0 && <label className="checkline"><input type="checkbox" checked={only} onChange={e => setOnly(e.target.checked)} /><span>Show only highlighted rows</span></label>}
+      <div className="scan-review table-wrap">
+        <table className="tbl">
+          <thead><tr><th>Source</th>{fields.map(f => <th key={f.k}>{f.label}</th>)}</tr></thead>
+          <tbody>
+            {shown.map(r => (
+              <tr key={r.id} className={r._warn.length ? "row-check" : ""}>
+                <td className="mono nowrap">{r._where}{r._warn.map((w, i) => <div key={i} className="scan-warn">{w.msg}</div>)}</td>
+                {fields.map(f => (
+                  <td key={f.k}>{f.toggles
+                    ? <div className="scan-marks">{f.toggles.map(t => (
+                      <button key={t.k} type="button" title={t.full || t.label} className={"scan-mark" + (r[f.k][t.k] ? " on" : "")}
+                        onClick={() => set(r.id, f.k, { ...r[f.k], [t.k]: !r[f.k][t.k] })}>{t.label}</button>))}</div>
+                    : f.long
+                      ? <textarea aria-label={f.label} className="input" rows={2} value={r[f.k]} onChange={e => set(r.id, f.k, e.target.value)} />
+                      : <input aria-label={f.label} className="input" type={f.type || "text"} step="any" style={{ width: f.w }} value={r[f.k]}
+                        onChange={e => set(r.id, f.k, f.type === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value)} />}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+const LOG_FIELDS = [
+  { k: "date", label: "Date", type: "date", w: 128 }, { k: "location", label: "Loc", w: 52 }, { k: "acType", label: "A/C", w: 80 },
+  { k: "acReg", label: "Reg", w: 72 }, { k: "privilege", label: "Priv", w: 56 }, { k: "tasks", label: "Task type", toggles: TASK_TYPES }, { k: "activity", label: "Activity", toggles: ACTIVITY_TYPES },
+  { k: "ata", label: "ATA", w: 50 }, { k: "details", label: "Details", long: true }, { k: "duration", label: "Hours", type: "number", w: 56 }, { k: "ref", label: "Reference", w: 82 },
+];
+const TRN_FIELDS = [{ k: "date", label: "Date", type: "date", w: 128 }, { k: "course", label: "Course", long: true }, { k: "expiry", label: "Expiry", type: "date", w: 128 }];
 
 function Dropzone({ accept, hint, busy, onFile }) {
   const [drag, setDrag] = useState(false);
@@ -36,7 +84,7 @@ function Dropzone({ accept, hint, busy, onFile }) {
         onDrop={e => { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); }}
         onClick={() => fileRef.current?.click()}>
         <UploadCloud size={34} strokeWidth={1.6} />
-        <div className="dz-title">{busy ? "Reading file…" : hint}</div>
+        <div className="dz-title">{busy ? (typeof busy === "string" ? busy : "Reading file…") : hint}</div>
         <div className="dz-sub">or click to browse</div>
         <input ref={fileRef} type="file" accept={accept} hidden onChange={e => onFile(e.target.files[0])} />
       </div>
@@ -53,6 +101,7 @@ export function ImportModal({ onClose, onImport, existingCount }) {
   const [mode, setMode] = useState("append");
   const [usePeriod, setUsePeriod] = useState(false);
 
+  const scanBusy = (n, total) => setBusy(`Scanned PDF: reading page ${n} of ${total}…`);
   const handleFile = (file) => {
     if (!file) return;
     const isXlsx = /\.(xlsx|xlsm|xls)$/i.test(file.name);
@@ -64,7 +113,7 @@ export function ImportModal({ onClose, onImport, existingCount }) {
       try {
         const parsed = isXlsx
           ? parseLogbookXlsx(new Uint8Array(e.target.result))
-          : await parseLogbookPdf(e.target.result);
+          : await parseLogbookPdf(e.target.result, scanBusy);
         if (!parsed.records.length) { setMsg("No maintenance records with a valid date were found in this file."); setStage("error"); setBusy(false); return; }
         setData(parsed);
         setUsePeriod(!!(parsed.meta.periodStart && parsed.meta.periodEnd));
@@ -77,22 +126,22 @@ export function ImportModal({ onClose, onImport, existingCount }) {
 
   const stats = useMemo(() => {
     if (!data) return null;
-    const dates = data.records.map(r => r.date).sort();
+    const dates = data.records.map(r => r.date).filter(Boolean).sort();
     const types = {}; data.records.forEach(r => types[r.acType] = (types[r.acType] || 0) + 1);
     return { count: data.records.length, min: dates[0], max: dates[dates.length - 1], types };
   }, [data]);
 
   const doImport = () => {
-    onImport(data.records, mode, usePeriod ? { start: data.meta.periodStart, end: data.meta.periodEnd } : null);
+    onImport(stripReview(data.records), mode, usePeriod ? { start: data.meta.periodStart, end: data.meta.periodEnd } : null);
     onClose();
   };
 
   return (
-    <Modal title="Import logbook (Excel or PDF)" icon={FileSpreadsheet} onClose={onClose}>
+    <Modal title="Import logbook (Excel or PDF)" icon={FileSpreadsheet} onClose={onClose} wide={stage === "preview" && data?.scanned ? "scan" : false}>
       {stage === "pick" && (
         <div className="modal-body">
-          <Dropzone accept=".xlsx,.xlsm,.xls,.pdf" busy={busy} hint="Drop your logbook .xlsx or .pdf here" onFile={handleFile} />
-          <div className="dz-hint"><Info size={14} /> <span><b>Excel</b> — the standard K-Mile logbook template (row with <b>DATE, LOCATION, A/C TYPE…</b> headers and FOT / SGH / R/I task columns).<br /><b>PDF</b> — a logbook PDF in the K-Mile layout, e.g. one exported from this app. Check marks (√) are detected per task-type column.</span></div>
+          <Dropzone accept=".xlsx,.xlsm,.xls,.pdf" busy={busy} hint="Drop your logbook .xlsx or .pdf here" onFile={f => !busy && handleFile(f)} />
+          <div className="dz-hint"><Info size={14} /> <span><b>Excel</b> — the standard K-Mile logbook template (row with <b>DATE, LOCATION, A/C TYPE…</b> headers and FOT / SGH / R/I task columns).<br /><b>PDF</b> — a logbook PDF in the K-Mile layout, e.g. one exported from this app. Check marks (√) are detected per task-type column. <b>Scanned</b> logbooks are read by OCR in this browser and shown for review first.</span></div>
         </div>
       )}
       {stage === "error" && (
@@ -112,6 +161,7 @@ export function ImportModal({ onClose, onImport, existingCount }) {
             </div>
             <div className="type-mini">{Object.entries(stats.types).map(([t, n]) => <span key={t} className="type-mini-item"><b className="mono">{t}</b> {n}</span>)}</div>
           </div>
+          {data.scanned && <ScanReview data={data} onChange={setData} fields={LOG_FIELDS} />}
           <div className="import-opts">
             <div className="opt-title">Add these records to the logbook</div>
             <label className={"radio " + (mode === "append" ? "radio-on" : "")}>
@@ -131,7 +181,7 @@ export function ImportModal({ onClose, onImport, existingCount }) {
           </div>
           <div className="form-actions">
             <button className="btn btn-ghost" onClick={() => setStage("pick")}>Choose another file</button>
-            <button className="btn btn-primary" onClick={doImport}><Upload size={15} /> Import {stats.count} record{stats.count !== 1 ? "s" : ""}</button>
+            <button className="btn btn-primary" disabled={data.records.some(r => !r.date)} onClick={doImport}><Upload size={15} /> Import {stats.count} record{stats.count !== 1 ? "s" : ""}</button>
           </div>
         </div>
       )}
@@ -147,6 +197,7 @@ export function TrainingImportModal({ onClose, onImport, existingCount }) {
   const [msg, setMsg] = useState("");
   const [mode, setMode] = useState("append");
 
+  const scanBusy = (n, total) => setBusy(`Scanned PDF: reading page ${n} of ${total}…`);
   const handleFile = (file) => {
     if (!file) return;
     if (!/\.pdf$/i.test(file.name)) { setMsg("Please choose a PDF training record (.pdf)."); setStage("error"); return; }
@@ -154,7 +205,7 @@ export function TrainingImportModal({ onClose, onImport, existingCount }) {
     const reader = new FileReader();
     reader.onload = async (e) => {
       try {
-        const parsed = await parseTrainingPdf(e.target.result);
+        const parsed = await parseTrainingPdf(e.target.result, scanBusy);
         setData(parsed); setStage("preview"); setBusy(false);
       } catch (err) { setMsg(err.message || "Could not read this PDF."); setStage("error"); setBusy(false); }
     };
@@ -164,17 +215,17 @@ export function TrainingImportModal({ onClose, onImport, existingCount }) {
 
   const stats = useMemo(() => {
     if (!data) return null;
-    const dates = data.records.map(r => r.date).sort();
+    const dates = data.records.map(r => r.date).filter(Boolean).sort();
     const cats = {}; data.records.forEach(r => cats[r.category] = (cats[r.category] || 0) + 1);
     return { count: data.records.length, min: dates[0], max: dates[dates.length - 1], cats };
   }, [data]);
 
   return (
-    <Modal title="Import training records (PDF)" icon={FileText} onClose={onClose} wide={stage === "preview"}>
+    <Modal title="Import training records (PDF)" icon={FileText} onClose={onClose} wide={stage === "preview" && (data?.scanned ? "scan" : true)}>
       {stage === "pick" && (
         <div className="modal-body">
-          <Dropzone accept=".pdf" busy={busy} hint="Drop the PERSONAL TRAINING RECORDS .pdf here" onFile={handleFile} />
-          <div className="dz-hint"><Info size={14} /> <span>Uses the K-Mile <b>TRAINING RECORD</b> layout — a table with <b>From / To / Description / Reference / Expiry date / Remark</b> columns and the staff header (ID, Name, Position). Categories and aircraft types are detected automatically from each course description.</span></div>
+          <Dropzone accept=".pdf" busy={busy} hint="Drop the PERSONAL TRAINING RECORDS .pdf here" onFile={f => !busy && handleFile(f)} />
+          <div className="dz-hint"><Info size={14} /> <span>Uses the K-Mile <b>TRAINING RECORD</b> layout — a table with <b>From / To / Description / Reference / Expiry date / Remark</b> columns and the staff header (ID, Name, Position). Categories and aircraft types are detected automatically from each course description. A scanned <b>On the Job Training Log</b> is also accepted and shown for review first.</span></div>
         </div>
       )}
       {stage === "error" && (
@@ -193,7 +244,10 @@ export function TrainingImportModal({ onClose, onImport, existingCount }) {
             </div>
             <div className="type-mini">{Object.entries(stats.cats).map(([t, n]) => <span key={t} className="type-mini-item"><b>{t}</b> {n}</span>)}</div>
           </div>
-          <div className="import-preview-tbl table-wrap">
+          {data.scanned ? <>
+            <ScanReview data={data} onChange={setData} fields={TRN_FIELDS} />
+            <div className="dz-hint" style={{ marginBottom: 14 }}><Info size={14} /> <span>The On the Job Training Log has no expiry column. A blank expiry is shown as <b>Never</b>, so enter the expiry date for each recurrent course.</span></div>
+          </> : <div className="import-preview-tbl table-wrap">
             <table className="tbl">
               <thead><tr><th>From</th><th>Course</th><th>Category</th><th>Ref</th><th>Expiry</th></tr></thead>
               <tbody>
@@ -209,7 +263,7 @@ export function TrainingImportModal({ onClose, onImport, existingCount }) {
                 {data.records.length > 8 && <tr><td colSpan={5} className="empty-sm">… and {data.records.length - 8} more</td></tr>}
               </tbody>
             </table>
-          </div>
+          </div>}
           <div className="import-opts">
             <label className={"radio " + (mode === "append" ? "radio-on" : "")}>
               <input type="radio" checked={mode === "append"} onChange={() => setMode("append")} />
@@ -222,7 +276,7 @@ export function TrainingImportModal({ onClose, onImport, existingCount }) {
           </div>
           <div className="form-actions">
             <button className="btn btn-ghost" onClick={() => setStage("pick")}>Choose another file</button>
-            <button className="btn btn-primary" onClick={() => { onImport(data.records, mode); onClose(); }}><Upload size={15} /> Import {stats.count} record{stats.count !== 1 ? "s" : ""}</button>
+            <button className="btn btn-primary" disabled={data.records.some(r => !r.date)} onClick={() => { onImport(stripReview(data.records), mode); onClose(); }}><Upload size={15} /> Import {stats.count} record{stats.count !== 1 ? "s" : ""}</button>
           </div>
         </div>
       )}

@@ -29,7 +29,7 @@ export default function UserGuide() {
               <p>Sign in with your email and the temporary password. You'll be asked to set your own password (minimum 8 characters) the first time.</p>
             </GuideStep>
             <GuideStep n="3" title="Add your records">
-              <p>Log tasks one by one, or import a whole logbook from Excel or PDF. Import your training history from the PERSONAL TRAINING RECORDS PDF. Your dashboard updates instantly.</p>
+              <p>Log tasks one by one, or import a whole logbook from Excel or PDF. Import your training history from the PERSONAL TRAINING RECORDS PDF. Scanned forms are supported too. Your dashboard updates instantly.</p>
             </GuideStep>
           </div>
         </section>
@@ -65,6 +65,7 @@ export default function UserGuide() {
         <section className="doc-sec">
           <h3><span className="doc-ic"><FileText size={16} /></span> Importing training records (PDF)</h3>
           <p>On the Training record tab, click <b>Import PDF</b> and drop your <b>PERSONAL TRAINING RECORDS</b> PDF (the table with From / To / Description / Reference / Expiry date columns). Each course is imported with its dates, reference and expiry; the category (Type Training, EWIS, Fuel Tank Safety, Human Factors, SMS…) and aircraft type are detected from the description. Expired or soon-expiring courses are highlighted in the table and on the admin monitoring dashboard.</p>
+          <p><b>Scanned forms.</b> A scanned <b>Aircraft Maintenance Experience Logbook</b> goes in on the Logbook record tab; a scanned <b>On the Job Training Log</b> goes in on the Training record tab. Reading takes several seconds per page. Check every row against the paper form on the review screen, starting with the highlighted ones, before you import. The On the Job Training Log has no expiry column, so enter expiry dates yourself.</p>
         </section>
 
         <section className="doc-sec">
